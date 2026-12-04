@@ -12,6 +12,7 @@ from typing import Any, Optional, Set, Type
 import torch
 from executorch.backends.arm._passes.arm_pass import ArmPass
 from executorch.backends.arm._passes.arm_pass_utils import (
+    create_node,
     get_param_tensor,
     is_param_node,
 )
@@ -196,35 +197,54 @@ class DecomposeChooseQParamsSymmetricPass(ArmPass):
         eps_value: float,
     ) -> tuple[Node, Node]:
         with graph.inserting_before(before):
-            abs_x = graph.call_function(exir_ops.edge.aten.abs.default, (x,))
-            max_abs = graph.call_function(
+            abs_x = create_node(
+                graph, exir_ops.edge.aten.abs.default, (x,), from_node=before
+            )
+            max_abs = create_node(
+                graph,
                 exir_ops.edge.aten.amax.default,
                 (abs_x, list(range(rank)), True),
+                from_node=before,
             )
             ones_shape = (1,) * rank
-            inv_127 = graph.call_function(
+            inv_127 = create_node(
+                graph,
                 exir_ops.edge.aten.full.default,
                 (ones_shape, 1.0 / 127.0),
                 {"dtype": torch.float32},
+                from_node=before,
             )
-            raw_scale = graph.call_function(
-                exir_ops.edge.aten.mul.Tensor, (max_abs, inv_127)
+            raw_scale = create_node(
+                graph,
+                exir_ops.edge.aten.mul.Tensor,
+                (max_abs, inv_127),
+                from_node=before,
             )
-            eps_tensor = graph.call_function(
+            eps_tensor = create_node(
+                graph,
                 exir_ops.edge.aten.full.default,
                 (ones_shape, eps_value),
                 {"dtype": torch.float32},
+                from_node=before,
             )
-            scale_nd = graph.call_function(
-                exir_ops.edge.aten.maximum.default, (raw_scale, eps_tensor)
+            scale_nd = create_node(
+                graph,
+                exir_ops.edge.aten.maximum.default,
+                (raw_scale, eps_tensor),
+                from_node=before,
             )
-            scale = graph.call_function(
-                exir_ops.edge.aten.view_copy.default, (scale_nd, (1,))
+            scale = create_node(
+                graph,
+                exir_ops.edge.aten.view_copy.default,
+                (scale_nd, (1,)),
+                from_node=before,
             )
-            zero_point = graph.call_function(
+            zero_point = create_node(
+                graph,
                 exir_ops.edge.aten.full.default,
                 ((1,), 0),
                 {"dtype": torch.int32},
+                from_node=before,
             )
         return scale, zero_point
 

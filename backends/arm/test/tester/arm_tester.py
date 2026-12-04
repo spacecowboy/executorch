@@ -24,7 +24,6 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    Type,
     Union,
 )
 
@@ -250,7 +249,7 @@ class RunPasses(BaseStages.RunPasses):
         def __init__(
             self,
             exported_program: ExportedProgram,
-            passes: Optional[List[Type[PassType]]] = None,
+            passes: Optional[List[PassType | type[PassType]]] = None,
         ) -> None:
             self._exported_program = exported_program
             self.passes = passes or []
@@ -280,15 +279,17 @@ class RunPasses(BaseStages.RunPasses):
     @no_type_check
     def __init__(
         self,
-        pass_list: Optional[List[Type[PassType]]] = None,
+        pass_list: Optional[List[PassType | type[PassType]]] = None,
         pass_functions: Optional[List[Callable]] = None,
-        passes_with_exported_program: Optional[List[Type[ExportPass]]] = None,
+        passes_with_exported_program: Optional[
+            List[Callable[[ExportedProgram], ExportPass]]
+        ] = None,
     ):
         """Passes are run in the order they are passed: first pass_list, second pass_functions,
         and lastly passes_with_exported_program."""
-        self.pass_with_exported_program: Optional[List[Type[ExportPass]]] = (
-            passes_with_exported_program
-        )
+        self.pass_with_exported_program: Optional[
+            List[Callable[[ExportedProgram], ExportPass]]
+        ] = passes_with_exported_program
 
         super().__init__(
             pass_manager_cls=RunPasses.TesterPassManager,
@@ -305,9 +306,9 @@ class RunPasses(BaseStages.RunPasses):
             # pass_function list from superclass expects functions that take in
             # and return ExportedPrograms.
             # Create a wrapper to fit pass_with_exported_program into this.
-            def wrap_ep_pass(ep_pass: Type[ExportPass]):
+            def wrap_ep_pass(ep_pass: Callable[[ExportedProgram], ExportPass]):
                 def wrapped_ep_pass(ep: ExportedProgram) -> ExportedProgram:
-                    pass_instance = ep_pass(ep)  # type: ignore[call-arg]
+                    pass_instance = ep_pass(ep)
                     pass_result = pass_instance.call(ep.graph_module)
                     with validation_disabled():
                         return _update_exported_program_graph_module(
@@ -1206,6 +1207,41 @@ class ArmTester(tester.Tester):
         else:
 
             raise NotImplementedError(f"Cannot check dtypes for stage {self.cur}")
+
+    def _verify_metadata_propagation_pre(self, snapshot: List[torch.fx.Node]):
+        if self.cur is None:
+            raise ValueError("self.cur is None")
+        graph_module = cast(
+            torch.fx.GraphModule | None, self.stages[self.cur].graph_module
+        )
+        if graph_module is None:
+            raise ValueError("graph_module is None")
+        nodes = graph_module.graph.nodes
+        # Give each node a test id to trace
+        for i, node in enumerate(nodes):
+            node = cast(torch.fx.Node, node)
+            node.meta["test_id"] = f"test_id_{i}"
+        snapshot.extend(nodes)
+
+    def _verify_metadata_propagation_post(self, snapshot: List[torch.fx.Node]):
+        if self.cur is None:
+            raise ValueError("self.cur is None")
+        graph_module = cast(
+            torch.fx.GraphModule | None, self.stages[self.cur].graph_module
+        )
+        if graph_module is None:
+            raise ValueError("graph_module is None")
+        nodes = graph_module.graph.nodes
+
+        no_id: List[torch.fx.Node] = []
+
+        for node in nodes:
+            if "test_id" not in node.meta:
+                no_id.append(node)
+
+        assert (
+            len(no_id) == 0
+        ), f"{len(no_id)} nodes did not have metadata correctly propagated: {no_id}"
 
 
 def _get_dtype_distribution(

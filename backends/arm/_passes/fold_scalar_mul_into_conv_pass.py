@@ -260,6 +260,10 @@ class FoldScalarMulIntoConvPass(ArmPass):
                     name=weight_node.name + folded_suffix,
                     data=scaled_weight,
                 )
+                scaled_weight_node.meta = {
+                    **weight_node.meta,
+                    **scaled_weight_node.meta,
+                }
                 scaled_bias_node = None
                 if scaled_bias is not None:
                     assert isinstance(bias_node, Node)
@@ -271,6 +275,7 @@ class FoldScalarMulIntoConvPass(ArmPass):
                             name=bias_node.name + folded_suffix,
                             data=scaled_bias,
                         )
+                    scaled_bias_node.meta = {**bias_node.meta, **scaled_bias_node.meta}
 
             folded_placeholders = {weight_node}
             if isinstance(bias_node, Node):

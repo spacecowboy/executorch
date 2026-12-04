@@ -20,7 +20,6 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    Type,
     TypeVar,
     Union,
 )
@@ -67,6 +66,7 @@ from executorch.devtools.pte_tool.diff_pte import (
 )
 from executorch.exir.pass_base import ExportPass
 from executorch.exir.pass_manager import PassType
+from torch.export import ExportedProgram
 from torch.export.graph_signature import InputKind, OutputKind
 from torchao.quantization.pt2e.quantizer import QuantizationSpec
 from tosa.TosaGraph import TosaGraph  # type: ignore[import-untyped]
@@ -1112,6 +1112,9 @@ class PassPipeline(TOSAPipeline, Generic[T]):
     Passes are run in order pass_list -> pass_functions -> passes_with_exported_program.
     See arm_tester.RunPasses() for more information.
 
+    In addition to the specified operations, the pipeline also verifies that metadata
+    is correctly propagated from the source nodes to any newly inserted nodes.
+
     """
 
     def __init__(
@@ -1123,9 +1126,11 @@ class PassPipeline(TOSAPipeline, Generic[T]):
         ops_not_before_pass: Optional[list[str]] = None,
         ops_after_pass: Optional[Dict[str, int]] = None,
         ops_not_after_pass: Optional[list[str]] = None,
-        pass_list: Optional[List[Type[PassType]]] = None,
+        pass_list: Optional[List[PassType | type[PassType]]] = None,
         pass_functions: Optional[List[Callable]] = None,
-        passes_with_exported_program: Optional[List[Type[ExportPass]]] = None,
+        passes_with_exported_program: Optional[
+            List[Callable[[ExportedProgram], ExportPass]]
+        ] = None,
         custom_path: str | None = None,
         tosa_version: str = "1.0",
         tosa_extensions: Optional[List[str]] = None,
@@ -1164,14 +1169,17 @@ class PassPipeline(TOSAPipeline, Generic[T]):
         if quantize:
             self.add_stage(self.tester.quantize, pos=0)
 
+        snapshot: List[torch.fx.Node] = []
+        self.add_stage(self.tester._verify_metadata_propagation_pre, snapshot)
+
         # Add checks/check_not's if given
         if ops_before_pass:
             self.add_stage(self.tester.check_count, ops_before_pass, suffix="before")
         if ops_not_before_pass:
             self.add_stage(self.tester.check_not, ops_not_before_pass, suffix="before")
-        test_pass_stage = RunPasses(  # type: ignore[arg-type]
-            pass_list, pass_functions, passes_with_exported_program  # type: ignore[arg-type]
-        )  # Legacy pass APIs expose callable classes rather than ExportPass subclasses
+        test_pass_stage = RunPasses(
+            pass_list, pass_functions, passes_with_exported_program
+        )
 
         self.add_stage(self.tester.run_passes, test_pass_stage)
 
@@ -1183,6 +1191,8 @@ class PassPipeline(TOSAPipeline, Generic[T]):
             self.tester.run_method_and_compare_outputs,
             inputs=self.test_data,
         )
+
+        self.add_stage(self.tester._verify_metadata_propagation_post, snapshot)
 
     def run(self):
         with TosaLoweringContext(self.tosa_spec):
